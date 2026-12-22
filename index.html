@@ -38,6 +38,10 @@
     padding:6px 11px;font:inherit;font-size:13px;font-weight:560;cursor:pointer}
   .smallbtn:hover{background:#303035}
   .smallbtn.danger{color:var(--red)}
+  .iconbtn{appearance:none;background:#26262a;color:var(--muted);border:1px solid var(--line);border-radius:8px;
+    padding:5px 9px;font:inherit;font-size:13px;cursor:pointer;line-height:1}
+  .iconbtn:hover:not(:disabled){background:#303035;color:var(--ink)}
+  .iconbtn:disabled{opacity:.35;cursor:default}
   .empty{color:var(--muted);font-size:13.5px;padding:16px 2px}
 
   .controls{display:flex;align-items:center;gap:16px;flex-wrap:wrap;background:var(--card);
@@ -189,6 +193,8 @@
   let active = { kind:"watch", id:null };   // or {kind:"barnes"}
   let watchTimer = null;
 
+  function saveActive(){ try{ localStorage.setItem("activeTab", JSON.stringify(active)); }catch(_){} }
+
   function renderTabbar(){
     const bar = $("tabbar"); bar.innerHTML="";
     for(const t of cfg.tabs){
@@ -207,7 +213,7 @@
   }
 
   function setActive(a){
-    active=a;
+    active=a; saveActive();
     $("tab-watch").hidden = a.kind!=="watch";
     $("tab-barnes").hidden = a.kind!=="barnes";
     renderTabbar();
@@ -216,10 +222,15 @@
   }
 
   function renderWatchTab(){
-    const tab = cfg.tabs.find(t=>t.id===active.id);
+    const idx = cfg.tabs.findIndex(t=>t.id===active.id);
+    const tab = cfg.tabs[idx];
     const root = $("tab-watch");
     if(!tab){ root.innerHTML = '<div class="empty">No tabs yet. Press + to add one.</div>'; return; }
-    let html = `<div class="whead"><h1>${esc(tab.name)}</h1><div class="spacer"></div>
+    let html = `<div class="whead"><h1>${esc(tab.name)}</h1>
+      <button class="iconbtn" id="mv-left" title="Move tab left">◀</button>
+      <button class="iconbtn" id="mv-right" title="Move tab right">▶</button>
+      <button class="iconbtn" id="rename-tab" title="Rename tab">✎</button>
+      <div class="spacer"></div>
       <button class="smallbtn" id="w-refresh">↻ Refresh now</button>
       <button class="smallbtn" id="add-product">+ Add product</button>
       <button class="smallbtn danger" id="del-tab">Delete tab</button></div>
@@ -227,6 +238,11 @@
       <div id="witems"></div>
       <footer>Green chip = in stock in that size. Email from “Stock Watcher” when a watched size returns. Tap a product to open it.</footer>`;
     root.innerHTML = html;
+    $("mv-left").disabled = idx<=0;
+    $("mv-right").disabled = idx>=cfg.tabs.length-1;
+    $("mv-left").onclick = ()=>moveTab(tab.id,-1);
+    $("mv-right").onclick = ()=>moveTab(tab.id,1);
+    $("rename-tab").onclick = ()=>renameTab(tab);
     $("w-refresh").onclick = async (e)=>{
       const btn=e.currentTarget; btn.disabled=true; btn.textContent="Checking…";
       try{ await fetch("/.netlify/functions/watch-refresh"); await loadWatch(); }catch(_){ btn.disabled=false; btn.textContent="↻ Refresh now"; }
@@ -234,9 +250,10 @@
     $("add-product").onclick = ()=>addProductFlow(tab.id);
     $("del-tab").onclick = async ()=>{
       if(!confirm('Delete the "'+tab.name+'" tab and everything in it?')) return;
-      await api({type:"removeTab",tabId:tab.id});
-      active={kind:"watch",id:(cfg.tabs.find(t=>t.id!==tab.id)||{}).id||null};
-      await loadWatch();
+      const r=await api({type:"removeTab",tabId:tab.id});
+      if(r&&r.data) cfg=r.data;
+      active={kind:"watch",id:(cfg.tabs[0]||{}).id||null}; saveActive();
+      renderTabbar(); renderWatchTab();
     };
     const box=$("witems");
     if(!tab.items.length){ box.innerHTML='<div class="empty">Nothing tracked here yet — press “+ Add product”.</div>'; return; }
@@ -248,7 +265,7 @@
           ${p.img?`<img class="jthumb" src="${esc(p.img)}" alt="" loading="lazy" referrerpolicy="no-referrer">`:'<div class="jthumb"></div>'}
           <div class="jbody"><div class="jname">${esc(p.label)}</div><div class="jchips">${chips}</div>${p.error?'<div class="jerr">could not read this link</div>':''}</div>
         </a><button class="xitem" title="Remove">×</button>`;
-      row.querySelector(".xitem").onclick=async()=>{ await api({type:"removeItem",tabId:tab.id,itemId:p.id}); await loadWatch(); };
+      row.querySelector(".xitem").onclick=async()=>{ const r=await api({type:"removeItem",tabId:tab.id,itemId:p.id}); if(r&&r.data) cfg=r.data; renderWatchTab(); };
       box.appendChild(row);
     }
   }
@@ -263,12 +280,30 @@
     $("modal-body").innerHTML = `<input class="field" id="tabname" placeholder="Tab name (e.g. Flare Glenn, Shoes…)">
       <button class="smallbtn" id="createtab">Create tab</button>`;
     $("tabname").focus();
-    $("createtab").onclick = async ()=>{
+    async function create(){
       const name=$("tabname").value.trim(); if(!name) return;
       const r=await api({type:"addTab",name});
-      closeModal(); await loadWatch();
-      if(r&&r.tabId) setActive({kind:"watch",id:r.tabId});
-    };
+      closeModal();
+      if(r&&r.data) cfg=r.data;
+      if(r&&r.tabId){ active={kind:"watch",id:r.tabId}; saveActive(); }
+      renderTabbar(); renderWatchTab();
+    }
+    $("createtab").onclick = create;
+    $("tabname").addEventListener("keydown", e=>{ if(e.key==="Enter"){ e.preventDefault(); create(); } });
+  }
+
+  async function moveTab(tabId,dir){
+    const r=await api({type:"moveTab",tabId,dir});
+    if(r&&r.data) cfg=r.data;
+    renderTabbar(); renderWatchTab();
+  }
+
+  async function renameTab(tab){
+    const name=prompt("Rename tab:", tab.name); if(name==null) return;
+    const t=name.trim(); if(!t) return;
+    const r=await api({type:"renameTab",tabId:tab.id,name:t});
+    if(r&&r.data) cfg=r.data;
+    renderTabbar(); renderWatchTab();
   }
 
   function addProductFlow(tabId){
@@ -277,6 +312,7 @@
       <button class="smallbtn" id="findbtn">Find sizes</button>
       <div id="findres"></div>`;
     $("purl").focus();
+    $("purl").addEventListener("keydown", e=>{ if(e.key==="Enter"){ e.preventDefault(); $("findbtn").click(); } });
     $("findbtn").onclick = async ()=>{
       const url=$("purl").value.trim(); if(!url) return;
       const res=$("findres"); res.innerHTML='<div class="msg">Reading the page…</div>';
@@ -301,8 +337,13 @@
         const sizes=[...vlist.querySelectorAll("input:checked")].map(c=>c.value);
         if(!sizes.length){ $("addmsg").textContent="Pick at least one size."; return; }
         $("trackbtn").disabled=true;
-        await api({type:"addItem",tabId,url,label:data.title,img:data.image,sizes});
-        closeModal(); await loadWatch();
+        // seed availability from the preview so the new row shows real in/out at once
+        const byName={}; vs.forEach(v=>{ byName[v.name]=v.available?"in":"out"; });
+        const avail={}; sizes.forEach(s=>{ avail[s]=byName[s]||"—"; });
+        const r=await api({type:"addItem",tabId,url,label:data.title,img:data.image,sizes,avail});
+        closeModal();
+        if(r&&r.data) cfg=r.data;
+        renderTabbar(); renderWatchTab();
       };
     };
   }
@@ -348,7 +389,12 @@
 
   // startup
   (async ()=>{ cfg = await (await fetch("/.netlify/functions/watch-data",{cache:"no-store"}).catch(()=>({json:()=>({tabs:[]})}))).json();
-    active = { kind:"watch", id:(cfg.tabs[0]||{}).id||null };
+    let saved=null; try{ saved=JSON.parse(localStorage.getItem("activeTab")||"null"); }catch(_){}
+    if(saved && (saved.kind==="barnes" || (saved.kind==="watch" && cfg.tabs.find(t=>t.id===saved.id)))){
+      active = saved;
+    } else {
+      active = { kind:"watch", id:(cfg.tabs[0]||{}).id||null };
+    }
     setActive(active);
     if(!watchTimer) watchTimer=setInterval(()=>{ if(active.kind==="watch") loadWatch(); }, 180000);
   })();

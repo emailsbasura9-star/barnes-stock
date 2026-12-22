@@ -48,14 +48,17 @@ const DEFAULT_CONFIG = {
 
 function store() { return getStore("watch"); }
 
+// Reads use strong consistency so a value is never served stale right after a
+// write (Netlify Blobs is eventually consistent by default). These blobs are
+// small and read infrequently, so the cost is negligible.
 async function getConfig() {
   const db = store();
-  let cfg = await db.get("config", { type: "json" });
+  let cfg = await db.get("config", { type: "json", consistency: "strong" });
   if (!cfg || !Array.isArray(cfg.tabs)) { cfg = DEFAULT_CONFIG; await db.setJSON("config", cfg); }
   return cfg;
 }
 async function setConfig(cfg) { await store().setJSON("config", cfg); }
-async function getState() { return (await store().get("state", { type: "json" })) || { items: {}, lastRun: null }; }
+async function getState() { return (await store().get("state", { type: "json", consistency: "strong" })) || { items: {}, lastRun: null }; }
 async function setState(s) { await store().setJSON("state", s); }
 
 export async function resetState() { await store().delete("state"); }
@@ -65,33 +68,72 @@ export async function preview(url) {
   return await fetchProduct(url);
 }
 
+// Apply one edit and return { ok, ...ids, data } where `data` is the full
+// refreshed view (same shape as getData). Returning the view — built from the
+// just-written config in memory, not a re-read — lets the page redraw instantly
+// without racing the store's write-then-read consistency.
 export async function mutate(a) {
   const cfg = await getConfig();
-  if (a.type === "addTab") {
-    const id = "t" + Date.now().toString(36);
-    cfg.tabs.push({ id, name: (a.name || "New tab").slice(0, 40), items: [] });
-    await setConfig(cfg); return { ok: true, tabId: id };
+  let extra = {};
+  let seeded = null;   // state to persist alongside config, when seeding stock
+
+  switch (a.type) {
+    case "addTab": {
+      const id = "t" + Date.now().toString(36);
+      cfg.tabs.push({ id, name: (a.name || "New tab").slice(0, 40), items: [] });
+      extra = { tabId: id };
+      break;
+    }
+    case "removeTab":
+      cfg.tabs = cfg.tabs.filter((t) => t.id !== a.tabId);
+      break;
+    case "renameTab": {
+      const t = cfg.tabs.find((t) => t.id === a.tabId);
+      if (t) t.name = (a.name || t.name).slice(0, 40);
+      break;
+    }
+    case "moveTab": {
+      const i = cfg.tabs.findIndex((t) => t.id === a.tabId);
+      const j = i + (a.dir === -1 ? -1 : 1);
+      if (i !== -1 && j >= 0 && j < cfg.tabs.length) {
+        const [t] = cfg.tabs.splice(i, 1);
+        cfg.tabs.splice(j, 0, t);
+      }
+      break;
+    }
+    case "addItem": {
+      const t = cfg.tabs.find((t) => t.id === a.tabId);
+      if (!t) return { ok: false, error: "tab not found" };
+      if (!a.url || !Array.isArray(a.sizes) || !a.sizes.length) return { ok: false, error: "need a url and at least one size" };
+      const id = "i" + Date.now().toString(36);
+      t.items.push({ id, url: a.url, label: (a.label || a.url).slice(0, 80), img: a.img || "", sizes: a.sizes });
+      extra = { itemId: id };
+      // Seed this item's state from the stock the preview already saw, so the
+      // row shows real in/out immediately instead of "—". Seeding also sets the
+      // baseline, so the next check won't fire a spurious "restock".
+      if (a.avail && typeof a.avail === "object") {
+        seeded = await getState();
+        seeded.items = seeded.items || {};
+        const avail = {};
+        for (const s of a.sizes) avail[s] = a.avail[s] === "in" ? "in" : (a.avail[s] === "out" ? "out" : "—");
+        seeded.items[id] = { ok: true, avail, lastChecked: new Date().toISOString(), lastChanged: null };
+      }
+      break;
+    }
+    case "removeItem": {
+      const t = cfg.tabs.find((t) => t.id === a.tabId);
+      if (t) t.items = t.items.filter((i) => i.id !== a.itemId);
+      break;
+    }
+    default:
+      return { ok: false, error: "unknown action" };
   }
-  if (a.type === "removeTab") {
-    cfg.tabs = cfg.tabs.filter((t) => t.id !== a.tabId);
-    await setConfig(cfg); return { ok: true };
-  }
-  if (a.type === "renameTab") {
-    const t = cfg.tabs.find((t) => t.id === a.tabId); if (t) t.name = (a.name || t.name).slice(0, 40);
-    await setConfig(cfg); return { ok: true };
-  }
-  if (a.type === "addItem") {
-    const t = cfg.tabs.find((t) => t.id === a.tabId); if (!t) return { ok: false, error: "tab not found" };
-    if (!a.url || !Array.isArray(a.sizes) || !a.sizes.length) return { ok: false, error: "need a url and at least one size" };
-    const id = "i" + Date.now().toString(36);
-    t.items.push({ id, url: a.url, label: (a.label || a.url).slice(0, 80), img: a.img || "", sizes: a.sizes });
-    await setConfig(cfg); return { ok: true, itemId: id };
-  }
-  if (a.type === "removeItem") {
-    const t = cfg.tabs.find((t) => t.id === a.tabId); if (t) t.items = t.items.filter((i) => i.id !== a.itemId);
-    await setConfig(cfg); return { ok: true };
-  }
-  return { ok: false, error: "unknown action" };
+
+  await setConfig(cfg);
+  if (seeded) await setState(seeded);
+
+  const st = seeded || (await getState());
+  return { ok: true, ...extra, data: buildView(cfg, st) };
 }
 
 async function sendAlert(restocks) {
@@ -173,8 +215,8 @@ export async function run() {
   return { ok: true, lastRun: now, restocked: restocks.length };
 }
 
-export async function getData() {
-  const [cfg, st] = await Promise.all([getConfig(), getState()]);
+// Shape the stored config + state into what the page renders.
+function buildView(cfg, st) {
   const items = st.items || {};
   const tabs = cfg.tabs.map((t) => ({
     id: t.id, name: t.name,
@@ -186,4 +228,9 @@ export async function getData() {
     }),
   }));
   return { tabs, lastRun: st.lastRun || null };
+}
+
+export async function getData() {
+  const [cfg, st] = await Promise.all([getConfig(), getState()]);
+  return buildView(cfg, st);
 }
