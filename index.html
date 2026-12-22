@@ -220,12 +220,17 @@
     const root = $("tab-watch");
     if(!tab){ root.innerHTML = '<div class="empty">No tabs yet. Press + to add one.</div>'; return; }
     let html = `<div class="whead"><h1>${esc(tab.name)}</h1><div class="spacer"></div>
+      <button class="smallbtn" id="w-refresh">↻ Refresh now</button>
       <button class="smallbtn" id="add-product">+ Add product</button>
       <button class="smallbtn danger" id="del-tab">Delete tab</button></div>
       <div class="sub" style="margin:-8px 0 14px">Checks hourly · last run: <b>${cfg.lastRun?fmt(cfg.lastRun):"—"}</b></div>
       <div id="witems"></div>
       <footer>Green chip = in stock in that size. Email from “Stock Watcher” when a watched size returns. Tap a product to open it.</footer>`;
     root.innerHTML = html;
+    $("w-refresh").onclick = async (e)=>{
+      const btn=e.currentTarget; btn.disabled=true; btn.textContent="Checking…";
+      try{ await fetch("/.netlify/functions/watch-refresh"); await loadWatch(); }catch(_){ btn.disabled=false; btn.textContent="↻ Refresh now"; }
+    };
     $("add-product").onclick = ()=>addProductFlow(tab.id);
     $("del-tab").onclick = async ()=>{
       if(!confirm('Delete the "'+tab.name+'" tab and everything in it?')) return;

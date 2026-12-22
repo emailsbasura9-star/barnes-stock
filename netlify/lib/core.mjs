@@ -6,6 +6,7 @@
 
 import { getStore } from "@netlify/blobs";
 import * as cheerio from "cheerio";
+import { fetchWithTimeout, mapPool } from "./util.mjs";
 
 const STORE_BASE = "https://barnesindustries.com.ar/productos/";
 
@@ -41,7 +42,7 @@ function store() {
 
 // Read the stock for one product. Returns { t1, t2 }.
 async function scrapeOne(slug) {
-  const res = await fetch(STORE_BASE + slug + "/", {
+  const res = await fetchWithTimeout(STORE_BASE + slug + "/", {
     headers: {
       "User-Agent": UA,
       Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -115,26 +116,30 @@ async function sendEmail(flipped) {
 // Run a full check. Returns a small summary object.
 export async function run() {
   const db = store();
-  const prev = (await db.get("stock", { type: "json" })) || { items: [], updatedAt: null };
-  const settings = (await db.get("settings", { type: "json" })) || { alertsEnabled: true };
+  const [prevRaw, settingsRaw] = await Promise.all([
+    db.get("stock", { type: "json" }),
+    db.get("settings", { type: "json" }),
+  ]);
+  const prev = prevRaw || { items: [], updatedAt: null };
+  const settings = settingsRaw || { alertsEnabled: true };
 
   const prevBySlug = Object.fromEntries((prev.items || []).map((x) => [x.slug, x]));
 
-  const items = [];
-  for (const p of PRODUCTS) {
+  // Scrape the products concurrently (bounded, to stay polite to the store).
+  const items = await mapPool(PRODUCTS, 5, async (p) => {
     try {
       const { t1, t2 } = await scrapeOne(p.slug);
-      items.push({ label: p.label, swatch: p.swatch, slug: p.slug, t1, t2 });
+      return { label: p.label, swatch: p.swatch, slug: p.slug, t1, t2 };
     } catch (e) {
       // Keep the last known numbers for this item rather than zeroing it.
       const old = prevBySlug[p.slug];
-      items.push({
+      return {
         label: p.label, swatch: p.swatch, slug: p.slug,
         t1: old ? old.t1 : 0, t2: old ? old.t2 : 0,
         error: String(e.message || e),
-      });
+      };
     }
-  }
+  });
 
   const okCount = items.filter((i) => !i.error).length;
   if (okCount === 0) {
@@ -162,9 +167,14 @@ export async function run() {
 
 export async function getData() {
   const db = store();
-  const stock = (await db.get("stock", { type: "json" })) || { items: [], updatedAt: null };
-  const settings = (await db.get("settings", { type: "json" })) || { alertsEnabled: true };
-  return { stock, settings };
+  const [stockRaw, settingsRaw] = await Promise.all([
+    db.get("stock", { type: "json" }),
+    db.get("settings", { type: "json" }),
+  ]);
+  return {
+    stock: stockRaw || { items: [], updatedAt: null },
+    settings: settingsRaw || { alertsEnabled: true },
+  };
 }
 
 export async function setAlerts(enabled) {

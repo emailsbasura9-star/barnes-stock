@@ -9,6 +9,7 @@
 
 import { getStore } from "@netlify/blobs";
 import { fetchProduct } from "./engine.mjs";
+import { mapPool } from "./util.mjs";
 
 const SENDER = process.env.ALERT_FROM_WATCH || "Stock Watcher <onboarding@resend.dev>";
 const NU = "https://www.nudiejeans.com/en-AR/product/";
@@ -127,35 +128,40 @@ async function sendAlert(restocks) {
 }
 
 export async function run() {
-  const cfg = await getConfig();
-  const st = await getState();
+  const [cfg, st] = await Promise.all([getConfig(), getState()]);
   const items = st.items || {};
   const now = new Date().toISOString();
   const restocks = [];
 
-  for (const tab of cfg.tabs) {
-    for (const it of tab.items) {
-      const rec = items[it.id] || {};
-      const prod = await fetchProduct(it.url);
-      if (!prod.ok) { items[it.id] = { ...rec, ok: false, error: prod.error, lastChecked: now }; continue; }
-      const map = {};
-      for (const v of prod.variants) map[v.name] = v.available ? "in" : "out";
+  // Fetch every product concurrently (bounded), then fold the results in.
+  // A full sweep now takes about as long as the single slowest store instead
+  // of every store's time added together.
+  const jobs = [];
+  for (const tab of cfg.tabs) for (const it of tab.items) jobs.push({ tab, it });
+  const prods = await mapPool(jobs, 5, (j) => fetchProduct(j.it.url));
 
-      const avail = {};
-      let changed = false;
-      for (const s of it.sizes) {
-        const cur = map[s] || "—";
-        avail[s] = cur;
-        const was = rec.avail ? rec.avail[s] : undefined;   // undefined = first sighting → baseline only
-        if (cur === "in") {
-          if (was !== undefined && was !== "in") restocks.push({ tab: tab.name, label: it.label, url: it.url, img: it.img || prod.image, size: s });
-          if (was !== "in") changed = true;
-        } else if (was !== cur) {
-          changed = true;
-        }
+  for (let k = 0; k < jobs.length; k++) {
+    const { tab, it } = jobs[k];
+    const prod = prods[k];
+    const rec = items[it.id] || {};
+    if (!prod.ok) { items[it.id] = { ...rec, ok: false, error: prod.error, lastChecked: now }; continue; }
+    const map = {};
+    for (const v of prod.variants) map[v.name] = v.available ? "in" : "out";
+
+    const avail = {};
+    let changed = false;
+    for (const s of it.sizes) {
+      const cur = map[s] || "—";
+      avail[s] = cur;
+      const was = rec.avail ? rec.avail[s] : undefined;   // undefined = first sighting → baseline only
+      if (cur === "in") {
+        if (was !== undefined && was !== "in") restocks.push({ tab: tab.name, label: it.label, url: it.url, img: it.img || prod.image, size: s });
+        if (was !== "in") changed = true;
+      } else if (was !== cur) {
+        changed = true;
       }
-      items[it.id] = { ok: true, avail, lastChecked: now, lastChanged: changed ? now : rec.lastChanged || null };
     }
+    items[it.id] = { ok: true, avail, lastChecked: now, lastChanged: changed ? now : rec.lastChanged || null };
   }
 
   // prune state for items no longer in config
@@ -168,8 +174,7 @@ export async function run() {
 }
 
 export async function getData() {
-  const cfg = await getConfig();
-  const st = await getState();
+  const [cfg, st] = await Promise.all([getConfig(), getState()]);
   const items = st.items || {};
   const tabs = cfg.tabs.map((t) => ({
     id: t.id, name: t.name,

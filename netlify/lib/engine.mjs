@@ -5,6 +5,8 @@
 // Covers most DTC brands (Anovair = Shopify, Nudie = JSON-LD). A site that is
 // neither returns { ok:false } so callers can tell the user it can't be read.
 
+import { fetchWithTimeout } from "./util.mjs";
+
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
   "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
@@ -14,7 +16,7 @@ async function tryShopify(url) {
   if (!m) return null;
   const jsonUrl = m[1] + "/products/" + m[2] + ".json";
   let r;
-  try { r = await fetch(jsonUrl, { headers: { "User-Agent": UA, Accept: "application/json" } }); }
+  try { r = await fetchWithTimeout(jsonUrl, { headers: { "User-Agent": UA, Accept: "application/json" } }); }
   catch (e) { return null; }
   if (!r.ok) return null;
   let j;
@@ -28,7 +30,7 @@ async function tryShopify(url) {
 
 async function tryJsonLd(url) {
   let r;
-  try { r = await fetch(url, { headers: { "User-Agent": UA, Accept: "text/html,application/xhtml+xml", "Accept-Language": "en;q=0.9" } }); }
+  try { r = await fetchWithTimeout(url, { headers: { "User-Agent": UA, Accept: "text/html,application/xhtml+xml", "Accept-Language": "en;q=0.9" } }); }
   catch (e) { return null; }
   if (!r.ok) return null;
   const html = await r.text();
