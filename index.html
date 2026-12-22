@@ -116,6 +116,7 @@
 
   /* Modal */
   .modal{position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;align-items:flex-start;justify-content:center;padding:36px 16px;z-index:50}
+  .modal[hidden]{display:none}
   .sheet{background:#161619;border:1px solid var(--line);border-radius:14px;max-width:460px;width:100%;max-height:85vh;overflow:auto;padding:16px 16px 20px}
   .sheet-head{display:flex;align-items:center;gap:10px;margin-bottom:12px}
   .sheet-head span{font-size:16px;font-weight:650;flex:1}
@@ -163,16 +164,6 @@
     <div class="list" id="list"></div>
     <footer id="note"></footer>
   </section>
-
-  <!-- ===================== CANNES ===================== -->
-  <section id="tab-cannes" hidden>
-    <header>
-      <h1>Cannes en el Gaumont — ticket watch</h1>
-      <div class="sub">Checks every 5 min · last run: <b id="c-lastrun">—</b></div>
-    </header>
-    <div id="c-list"></div>
-    <footer id="c-note">Email from “Cannes BA Tickets” when the ticket-relevant text changes.</footer>
-  </section>
 </div>
 
 <div id="modal" class="modal" hidden>
@@ -195,7 +186,7 @@
 
   /* ---------------- Watchlist ---------------- */
   let cfg = { tabs:[], lastRun:null };
-  let active = { kind:"watch", id:null };   // or {kind:"barnes"} / {kind:"cannes"}
+  let active = { kind:"watch", id:null };   // or {kind:"barnes"}
   let watchTimer = null;
 
   function renderTabbar(){
@@ -210,9 +201,6 @@
     const barnes=document.createElement("button");
     barnes.className="tab"+(active.kind==="barnes"?" active":""); barnes.textContent="Barnes tees";
     barnes.onclick=()=>setActive({kind:"barnes"}); bar.appendChild(barnes);
-    const cannes=document.createElement("button");
-    cannes.className="tab"+(active.kind==="cannes"?" active":""); cannes.textContent="Cannes tickets";
-    cannes.onclick=()=>setActive({kind:"cannes"}); bar.appendChild(cannes);
     const add=document.createElement("button");
     add.className="tab addbtn"; add.textContent="+"; add.title="New tab";
     add.onclick=addTabFlow; bar.appendChild(add);
@@ -222,11 +210,9 @@
     active=a;
     $("tab-watch").hidden = a.kind!=="watch";
     $("tab-barnes").hidden = a.kind!=="barnes";
-    $("tab-cannes").hidden = a.kind!=="cannes";
     renderTabbar();
     if(a.kind==="watch") renderWatchTab();
     if(a.kind==="barnes") loadBarnes();
-    if(a.kind==="cannes") loadCannes();
   }
 
   function renderWatchTab(){
@@ -354,21 +340,6 @@
     try{ await fetch("/.netlify/functions/refresh",{method:"POST"}); await loadBarnes(); }catch(_){}
     bbtn.classList.remove("spin"); bbtn.disabled=false; });
   setInterval(()=>{ if(active.kind==="barnes") loadBarnes(); }, 120000);
-
-  /* ---------------- Cannes ---------------- */
-  function renderCannes(data){ $("c-lastrun").textContent=data.lastRun?fmt(data.lastRun):"waiting…";
-    const l=$("c-list"); l.innerHTML="";
-    for(const t of data.targets){ const recent=t.lastChanged&&(Date.now()-new Date(t.lastChanged).getTime()<72*36e5);
-      let pill='<span class="pill steady">no change</span>'; if(!t.ok) pill='<span class="pill err">no connection</span>'; else if(recent) pill='<span class="pill changed">changed '+fmt(t.lastChanged)+'</span>';
-      const c=document.createElement("div"); c.className="wcard";
-      c.innerHTML=`<div class="wtop"><div class="wlabel">${esc(t.label)}</div>${pill}</div>
-        <div class="wmeta">Last checked: ${t.lastChecked?fmt(t.lastChecked):"—"}${t.error?" · "+esc(t.error):""}</div>
-        ${t.snippet?`<div class="wsnip">${esc(t.snippet)}</div>`:'<div class="wmeta" style="margin-top:8px">No ticket-relevant text matched yet.</div>'}
-        <a class="wlink" href="${esc(t.url)}" target="_blank" rel="noopener">Open page ↗</a>`;
-      l.appendChild(c); } }
-  let cannesTimer=null;
-  async function loadCannes(){ try{ renderCannes(await (await fetch("/.netlify/functions/cannes-data",{cache:"no-store"})).json()); }catch(e){}
-    if(!cannesTimer) cannesTimer=setInterval(()=>{ if(active.kind==="cannes") loadCannes(); }, 120000); }
 
   // startup
   (async ()=>{ cfg = await (await fetch("/.netlify/functions/watch-data",{cache:"no-store"}).catch(()=>({json:()=>({tabs:[]})}))).json();
