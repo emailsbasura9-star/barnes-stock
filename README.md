@@ -72,3 +72,55 @@ workaround — tell me and I'll wire one in.
 - **How often it checks:** change `schedule: "@hourly"` in `netlify/functions/check.mjs`
   (e.g. `"0 */6 * * *"` for every 6 hours; cron is in UTC).
 - **Alert trigger (size 1 vs. size 1 or 2):** edit the flip check in `core.mjs` (`run()`).
+
+# Which stores the tracker can read
+
+When you paste a product link, the tracker tries to read its per-size stock
+directly from the page or the store's public data. Stores are built on different
+e-commerce platforms, and they fall into three groups.
+
+## ✅ Works well — reads exact per-size stock
+These expose size-level stock to a plain server request, so the tracker reads
+them reliably:
+
+- **Shopify** — huge number of DTC brands (e.g. Anovair).
+- **VTEX** — very common in Latin America, including many Argentine brands.
+- **WooCommerce** — WordPress stores.
+- **Squarespace Commerce**.
+- **JSON-LD stores** — any site that publishes standard product data with
+  per-size offers (e.g. Nudie, many Centra-based brands).
+
+## ⚠️ Partial — usually works, format-dependent
+These sometimes expose size stock and sometimes don't, depending on how the
+individual store is built. The tracker makes a best effort and falls back to
+whole-product stock if it can't get sizes:
+
+- **Tiendanube / Nuvemshop** — common in Argentina/Brazil.
+- **Magento / Adobe Commerce** — reads per-size when size is the only option;
+  approximate when a product also varies by colour.
+- **BigCommerce** and misc sites — read via their standard product data when
+  present (often whole-product rather than per-size).
+- **Generic headless sites** — if a Next.js store embeds its product data in the
+  page, the tracker can sometimes pick out the sizes.
+
+## ❌ Usually can't be read
+These are "headless" storefronts: the page arrives empty and the stock is
+fetched afterwards by your browser from a private API, often behind
+bot-protection. There's no link the tracker can read for size stock, so instead
+of failing silently it tells you which platform it spotted:
+
+- **SCAYLE** — the platform behind the **new levi.com** (US/Canada/Europe).
+- **Salesforce Commerce Cloud (Demandware)** — many large retailers.
+
+For these, the reliable options are the store's own "notify me when back in
+stock" button, or watching the item on a marketplace/reseller that runs on a
+readable platform (e.g. a Shopify or VTEX stockist).
+
+---
+
+### Adding more platforms later
+The reader in `netlify/lib/engine.mjs` is a chain of small adapters, each
+isolated so one can't break another. To add a platform, write one more adapter
+function that returns `{ ok, platform, title, image, variants:[{name, available}] }`
+and slot it into the dispatcher. If a store you want isn't reading, grab one
+product URL from it and it can be checked against the chain.
