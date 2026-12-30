@@ -218,6 +218,17 @@
   .toast span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .toast button{appearance:none;background:none;border:none;color:var(--accent);font:inherit;font-weight:600;cursor:pointer;padding:2px 4px;flex:0 0 auto}
 
+  .bellbtn{appearance:none;display:inline-flex;align-items:center;gap:6px;background:var(--surface-2);color:var(--muted);
+    border:1px solid var(--line);border-radius:999px;padding:5px 10px;font-family:inherit;font-size:11.5px;font-weight:500;cursor:pointer;transition:.14s;margin-left:8px}
+  .bellbtn:hover{color:var(--ink);border-color:var(--line-strong)}
+  .bellbtn.on{color:var(--in);border-color:var(--in-line);background:var(--in-bg)}
+  .bellbtn svg{width:13px;height:13px}
+  .iconbtn.muted{color:var(--warn);border-color:var(--warn-line);background:var(--warn-bg)}
+  .muteitem{appearance:none;background:none;border:none;color:var(--faint);cursor:pointer;padding:4px 6px;flex:0 0 auto;border-radius:7px;display:inline-flex;transition:.14s}
+  .muteitem:hover{color:var(--ink);background:var(--surface-3)}
+  .muteitem.muted{color:var(--warn)}
+  .jrow.muted{opacity:.68}
+
   @media (max-width:520px){
     .wrap{padding:16px 13px 54px}
     .sizes{gap:6px} .size{min-width:52px}
@@ -235,6 +246,7 @@
     </div>
     <span class="wordmark">Stock Watcher</span>
     <span class="live"><span class="pulse"></span>live</span>
+    <button class="bellbtn" id="push-btn" hidden></button>
   </div>
 
   <div class="tabs" id="tabbar"></div>
@@ -291,6 +303,7 @@
     const dd=h/24; if(dd<14) return Math.round(dd)+"d";
     return Math.round(dd/7)+"w"; };
   const skeletonRows = (n) => Array.from({length:n},()=>'<div class="skel-row"></div>').join("");
+  const bellSvg = (muted) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/>${muted?'<line x1="3" y1="3" x2="21" y2="21"></line>':''}</svg>`;
 
   function openModal(title){ $("modal-title").textContent=title; $("modal").hidden=false; }
   function closeModal(){ $("modal").hidden=true; $("modal-body").innerHTML=""; }
@@ -398,6 +411,7 @@
       <button class="iconbtn" id="mv-left" title="Move tab left">◀</button>
       <button class="iconbtn" id="mv-right" title="Move tab right">▶</button>
       <button class="iconbtn" id="rename-tab" title="Rename tab">✎</button>
+      <button class="iconbtn${tab.muted?' muted':''}" id="mute-tab" title="${tab.muted?'Alerts muted for this tab — tap to unmute':'Mute alerts for this tab'}">${bellSvg(tab.muted)}</button>
       <div class="spacer"></div>
       <button class="smallbtn" id="w-refresh">↻ Refresh now</button>
       <button class="smallbtn" id="add-product">+ Add product</button>
@@ -412,6 +426,7 @@
     $("mv-left").onclick = ()=>moveTab(tab.id,-1);
     $("mv-right").onclick = ()=>moveTab(tab.id,1);
     $("rename-tab").onclick = ()=>renameTab(tab);
+    $("mute-tab").onclick = async ()=>{ const r=await api({type:"muteTab",tabId:tab.id}); if(r&&r.data) cfg=r.data; renderWatchTab(); };
     $("w-refresh").onclick = async (e)=>{
       const btn=e.currentTarget; btn.disabled=true; btn.textContent="Checking…";
       try{ await fetch("/.netlify/functions/watch-refresh"); await loadWatch(); }catch(_){ btn.disabled=false; btn.textContent="↻ Refresh now"; }
@@ -439,11 +454,12 @@
       const any=hasStock(p);
       const rel=p.lastChanged?ago(p.lastChanged):"";
       const metaTxt=(any?"In stock":"Out")+((rel&&rel!=="just now")?" for "+rel:"");
-      const row=document.createElement("div"); row.className="jrow"+(any?" has":"");
+      const row=document.createElement("div"); row.className="jrow"+(any?" has":"")+(p.muted?" muted":"");
       row.innerHTML=`<a class="jlink" href="${esc(p.url)}" target="_blank" rel="noopener">
           ${p.img?`<img class="jthumb" src="${esc(p.img)}" alt="" loading="lazy" referrerpolicy="no-referrer">`:'<div class="jthumb"></div>'}
-          <div class="jbody"><div class="jname">${esc(p.label)}</div><div class="jchips">${chips}</div><div class="jmeta${any?' live':''}">${metaTxt}</div>${p.error?'<div class="jerr">could not read this link</div>':''}</div>
-        </a><button class="xitem" title="Remove">×</button>`;
+          <div class="jbody"><div class="jname">${esc(p.label)}</div><div class="jchips">${chips}</div><div class="jmeta${any?' live':''}">${metaTxt}${p.muted?" · muted":""}</div>${p.error?'<div class="jerr">could not read this link</div>':''}</div>
+        </a><button class="muteitem${p.muted?' muted':''}" title="${p.muted?'Alerts muted — tap to unmute':'Mute alerts for this item'}">${bellSvg(p.muted)}</button><button class="xitem" title="Remove">×</button>`;
+      row.querySelector(".muteitem").onclick=async()=>{ const r=await api({type:"muteItem",tabId:tab.id,itemId:p.id}); if(r&&r.data) cfg=r.data; renderWatchTab(); };
       row.querySelector(".xitem").onclick=()=>removeItemWithUndo(tab.id,p);
       box.appendChild(row);
     }
@@ -629,8 +645,39 @@
     switchBy(e.key==="ArrowRight"?1:-1);
   });
 
-  // installable app (home-screen icon + offline shell)
-  if("serviceWorker" in navigator){ window.addEventListener("load", ()=>navigator.serviceWorker.register("/sw.js").catch(()=>{})); }
+  /* ---------- push notifications ---------- */
+  const VAPID_PUBLIC="BPpCxFekqdI6n1AYnnRF8lYXvM077WqcyphOPF6V3E6lT-jSqZA07_oqnyXoqwWIUBQfmblZf1SetX9aQuu9P0A";
+  function urlB64ToUint8(b64){ const pad="=".repeat((4-b64.length%4)%4); const s=(b64+pad).replace(/-/g,"+").replace(/_/g,"/"); const raw=atob(s); const a=new Uint8Array(raw.length); for(let i=0;i<raw.length;i++)a[i]=raw.charCodeAt(i); return a; }
+  const pushSupported=()=>("serviceWorker" in navigator)&&("PushManager" in window)&&("Notification" in window);
+  async function currentSub(){ try{ const reg=await navigator.serviceWorker.getRegistration(); if(!reg||!reg.pushManager) return null; return await reg.pushManager.getSubscription(); }catch(_){ return null; } }
+  async function refreshPushUI(){
+    const btn=$("push-btn"); if(!btn) return;
+    if(!pushSupported()){ btn.hidden=true; return; }
+    btn.hidden=false;
+    const on = !!(await currentSub()) && Notification.permission==="granted";
+    btn.classList.toggle("on", on);
+    btn.innerHTML = bellSvg(false)+`<span>${on?"Alerts on":"Alerts"}</span>`;
+    btn.title = on ? "Restock notifications on — tap to turn off" : "Turn on restock notifications";
+  }
+  async function togglePush(){
+    const sub=await currentSub();
+    if(sub){ try{ await sub.unsubscribe(); }catch(_){} showToast("Notifications off"); refreshPushUI(); return; }
+    if("Notification" in window && Notification.permission==="denied"){ showToast("Notifications are blocked in your browser settings"); return; }
+    let perm; try{ perm=await Notification.requestPermission(); }catch(_){ perm="denied"; }
+    if(perm!=="granted"){ showToast("Notifications not enabled"); return; }
+    try{
+      const reg=await navigator.serviceWorker.ready;
+      const s=await reg.pushManager.subscribe({ userVisibleOnly:true, applicationServerKey: urlB64ToUint8(VAPID_PUBLIC) });
+      const r=await fetch("/.netlify/functions/push-subscribe",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(s)});
+      if(!r.ok) throw new Error("server");
+      showToast("Notifications on — you'll get a ping when a watched size is back");
+    }catch(e){ showToast("Couldn't enable notifications here"); }
+    refreshPushUI();
+  }
+  if($("push-btn")) $("push-btn").onclick=togglePush;
+
+  // installable app (home-screen icon + offline shell) + notification state
+  if("serviceWorker" in navigator){ window.addEventListener("load", async ()=>{ try{ await navigator.serviceWorker.register("/sw.js"); }catch(_){} refreshPushUI(); }); }
 
   // startup
   (async ()=>{ $("tab-watch").innerHTML = skeletonRows(4);

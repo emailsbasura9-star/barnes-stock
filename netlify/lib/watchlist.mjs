@@ -10,6 +10,7 @@
 import { getStore } from "@netlify/blobs";
 import { fetchProduct, fetchColorways } from "./engine.mjs";
 import { mapPool } from "./util.mjs";
+import { sendPush } from "./push.mjs";
 
 const SENDER = process.env.ALERT_FROM_WATCH || "Stock Watcher <onboarding@resend.dev>";
 const NU = "https://www.nudiejeans.com/en-AR/product/";
@@ -130,6 +131,17 @@ export async function mutate(a) {
       if (t) t.items = t.items.filter((i) => i.id !== a.itemId);
       break;
     }
+    case "muteItem": {   // pause alerts for one item (still checked + shown)
+      const t = cfg.tabs.find((t) => t.id === a.tabId);
+      const it = t && t.items.find((i) => i.id === a.itemId);
+      if (it) it.muted = !it.muted;
+      break;
+    }
+    case "muteTab": {    // pause alerts for a whole tab
+      const t = cfg.tabs.find((t) => t.id === a.tabId);
+      if (t) t.muted = !t.muted;
+      break;
+    }
     default:
       return { ok: false, error: "unknown action" };
   }
@@ -202,7 +214,7 @@ export async function run() {
       avail[s] = cur;
       const was = rec.avail ? rec.avail[s] : undefined;   // undefined = first sighting → baseline only
       if (cur === "in") {
-        if (was !== undefined && was !== "in") restocks.push({ tab: tab.name, label: it.label, url: it.url, img: it.img || prod.image, size: s });
+        if (!it.muted && !tab.muted && was !== undefined && was !== "in") restocks.push({ tab: tab.name, label: it.label, url: it.url, img: it.img || prod.image, size: s });
         if (was !== "in") changed = true;
       } else if (was !== cur) {
         changed = true;
@@ -216,7 +228,10 @@ export async function run() {
   for (const id of Object.keys(items)) if (!liveIds.has(id)) delete items[id];
 
   await setState({ items, lastRun: now });
-  if (restocks.length) { try { await sendAlert(restocks); } catch (e) { console.error("email failed", e); } }
+  if (restocks.length) {
+    try { await sendAlert(restocks); } catch (e) { console.error("email failed", e); }
+    try { await sendPush(restocks, store()); } catch (e) { console.error("push failed", e); }
+  }
   return { ok: true, lastRun: now, restocked: restocks.length };
 }
 
@@ -224,12 +239,12 @@ export async function run() {
 function buildView(cfg, st) {
   const items = st.items || {};
   const tabs = cfg.tabs.map((t) => ({
-    id: t.id, name: t.name,
+    id: t.id, name: t.name, muted: !!t.muted,
     items: t.items.map((it) => {
       const r = items[it.id] || {};
       const sizes = {};
       for (const s of it.sizes) sizes[s] = (r.avail && r.avail[s]) || "—";
-      return { id: it.id, url: it.url, label: it.label, img: it.img, ok: r.ok !== false, error: r.error ?? null, sizes, lastChecked: r.lastChecked || null, lastChanged: r.lastChanged || null };
+      return { id: it.id, url: it.url, label: it.label, img: it.img, muted: !!it.muted, ok: r.ok !== false, error: r.error ?? null, sizes, lastChecked: r.lastChecked || null, lastChanged: r.lastChanged || null };
     }),
   }));
   return { tabs, lastRun: st.lastRun || null };
