@@ -8,7 +8,7 @@
 // a spurious "restock".
 
 import { getStore } from "@netlify/blobs";
-import { fetchProduct } from "./engine.mjs";
+import { fetchProduct, fetchColorways } from "./engine.mjs";
 import { mapPool } from "./util.mjs";
 
 const SENDER = process.env.ALERT_FROM_WATCH || "Stock Watcher <onboarding@resend.dev>";
@@ -66,6 +66,11 @@ export async function resetState() { await store().delete("state"); }
 export async function preview(url) {
   if (!url) return { ok: false, error: "No URL given." };
   return await fetchProduct(url);
+}
+
+export async function colorways(url) {
+  if (!url) return { ok: false };
+  return await fetchColorways(url);
 }
 
 // Apply one edit and return { ok, ...ids, data } where `data` is the full

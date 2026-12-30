@@ -324,3 +324,106 @@ export async function fetchProduct(url) {
     return { ok: false, error: String(e.message || e) };
   }
 }
+
+/* =========================== colorway detection =========================== */
+// Given one product URL, find its sibling colorways (same product, other colors)
+// so the user can track several at once. Returns { ok, base, colorways:[{name,url,image}] }
+// with 2+ entries, or { ok:false } when it can't group them (then it's just one item).
+
+function titleCfg(title) {
+  // Split "Base | Colour" / "Base - Colour" into base + colour (last segment).
+  const parts = String(title).split(/\s+[|\-–—]\s+/);
+  if (parts.length < 2) return { base: String(title).trim(), color: "" };
+  return { base: parts.slice(0, -1).join(" | ").trim(), color: parts[parts.length - 1].trim() };
+}
+
+async function shopifyColorways(origin, handle) {
+  let products = [];
+  for (let page = 1; page <= 2; page++) {
+    let r;
+    try { r = await fetchWithTimeout(origin + "/products.json?limit=250&page=" + page, { headers: HJSON }); }
+    catch (e) { break; }
+    if (!r.ok) break;
+    const j = await r.json().catch(() => null);
+    const batch = (j && Array.isArray(j.products)) ? j.products : [];
+    products = products.concat(batch);
+    if (batch.length < 250) break;
+  }
+  const me = products.find((p) => p.handle === handle);
+  if (!me) return null;
+  const mine = titleCfg(me.title);
+  if (!mine.base) return null;
+  const key = mine.base.toLowerCase();
+  const group = products.filter((p) => titleCfg(p.title).base.toLowerCase() === key);
+  if (group.length < 2) return null;
+  const colorways = group.map((p) => ({
+    name: titleCfg(p.title).color || p.title,
+    url: origin + "/products/" + p.handle,
+    image: (p.images && p.images[0] && p.images[0].src) || (p.image && p.image.src) || null,
+  }));
+  return { ok: true, base: mine.base, colorways };
+}
+
+function titleCase(s) { return String(s).replace(/\b\w/g, (c) => c.toUpperCase()); }
+
+function genericColorways(u, html) {
+  const hm = u.pathname.match(/\/products?\/([^/?#]+)/i);
+  if (!hm) return null;
+  const handle = hm[1].toLowerCase();
+  const htok = handle.split("-");
+  if (htok.length < 2) return null;
+
+  const links = new Map();   // handle -> absolute url
+  const re = /href=["']([^"']*\/products?\/([^"'?#]+))["']/gi;
+  let m;
+  while ((m = re.exec(html))) {
+    const h = m[2].toLowerCase();
+    if (h === handle || !/^[a-z0-9-]+$/.test(h)) continue;
+    let href; try { href = new URL(m[1], u.origin).toString(); } catch (e) { continue; }
+    if (!links.has(h)) links.set(h, href);
+  }
+  const sibs = [];
+  for (const [h, href] of links) {
+    const tok = h.split("-");
+    let c = 0;
+    while (c < htok.length && c < tok.length && htok[c] === tok[c]) c++;
+    if (c >= 2) sibs.push({ href, tok, common: c });
+  }
+  if (!sibs.length) return null;
+  const familyLen = Math.min(htok.length - 1, ...sibs.map((s) => s.common));
+  if (familyLen < 2) return null;
+
+  const colorways = [{ name: titleCase(htok.slice(familyLen).join(" ")) || handle, url: u.toString(), image: null }];
+  const seen = new Set([u.toString()]);
+  for (const s of sibs) {
+    if (seen.has(s.href)) continue;
+    seen.add(s.href);
+    colorways.push({ name: titleCase(s.tok.slice(familyLen).join(" ")) || s.href, url: s.href, image: null });
+  }
+  if (colorways.length < 2) return null;
+  return { ok: true, base: titleCase(htok.slice(0, familyLen).join(" ")), colorways };
+}
+
+export async function fetchColorways(url) {
+  try {
+    if (!/^https?:\/\//i.test(url)) url = "https://" + url;
+    const u = new URL(url);
+
+    // Tier 1 — Shopify: group the whole catalog by shared base title (reliable).
+    const sm = url.match(/^(https?:\/\/[^/]+)(?:\/[a-z-]{2,5})?.*\/products\/([^/?#]+)/i);
+    if (sm) {
+      const cw = await shopifyColorways(sm[1], sm[2]).catch(() => null);
+      if (cw && cw.colorways.length >= 2) return cw;
+    }
+    // Tier 2 — generic: sibling product links on the page sharing a handle prefix (best effort).
+    let html = "";
+    try { const r = await fetchWithTimeout(url, { headers: HHTML }); if (r.ok) html = await r.text(); } catch (e) {}
+    if (html) {
+      const cw = genericColorways(u, html);
+      if (cw && cw.colorways.length >= 2) return cw;
+    }
+    return { ok: false };
+  } catch (e) {
+    return { ok: false };
+  }
+}

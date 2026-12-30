@@ -195,6 +195,7 @@
   .msg{font-size:12.5px;color:var(--muted);margin:9px 0}
   .msg.err{color:var(--out)}
   .previmg{width:52px;height:68px;object-fit:cover;border-radius:9px;background:var(--surface-3);border:1px solid var(--line);float:left;margin:0 12px 6px 0}
+  .cwthumb{width:30px;height:38px;object-fit:cover;border-radius:5px;background:var(--surface-3);border:1px solid var(--line);flex:0 0 auto}
 
   .jmeta{margin-top:7px;font-family:var(--font-mono);font-size:10px;color:var(--faint);letter-spacing:.02em}
   .jmeta.live{color:var(--in)}
@@ -202,6 +203,20 @@
   .skel-row::after{content:"";position:absolute;inset:0;transform:translateX(-100%);
     background:linear-gradient(90deg,transparent,rgba(255,255,255,.055),transparent);animation:shimmer 1.5s infinite}
   @keyframes shimmer{to{transform:translateX(100%)}}
+
+  .wbar{display:flex;gap:8px;margin:0 0 14px}
+  .chiptoggle{appearance:none;display:inline-flex;align-items:center;gap:7px;background:var(--surface-2);color:var(--muted);
+    border:1px solid var(--line);border-radius:999px;padding:6px 12px;font-family:inherit;font-size:12px;font-weight:500;cursor:pointer;transition:.14s}
+  .chiptoggle::before{content:"";width:7px;height:7px;border-radius:50%;background:#49515f;transition:.14s}
+  .chiptoggle:hover{border-color:var(--line-strong)}
+  .chiptoggle.on{color:var(--in);border-color:var(--in-line);background:var(--in-bg)}
+  .chiptoggle.on::before{background:var(--in);box-shadow:0 0 7px var(--in-glow)}
+  .toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:70;display:flex;align-items:center;gap:14px;
+    background:var(--surface-3);border:1px solid var(--line-strong);border-radius:12px;padding:11px 15px;font-size:13px;color:var(--ink);
+    box-shadow:0 12px 40px rgba(0,0,0,.5);max-width:calc(100vw - 32px)}
+  .toast[hidden]{display:none}
+  .toast span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .toast button{appearance:none;background:none;border:none;color:var(--accent);font:inherit;font-weight:600;cursor:pointer;padding:2px 4px;flex:0 0 auto}
 
   @media (max-width:520px){
     .wrap{padding:16px 13px 54px}
@@ -261,6 +276,8 @@
   </div>
 </div>
 
+<div id="toast" class="toast" hidden><span id="toast-msg"></span><button id="toast-undo">Undo</button></div>
+
 <script>
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s==null?"":s).replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -284,8 +301,31 @@
   let cfg = { tabs:[], lastRun:null };
   let active = { kind:"watch", id:null };   // or {kind:"barnes"}
   let watchTimer = null;
+  let filterInStock = false; try{ filterInStock = localStorage.getItem("filterInStock")==="1"; }catch(_){}
+  const pendingDelete = new Set();
+  let toastTimer = null;
 
   function saveActive(){ try{ localStorage.setItem("activeTab", JSON.stringify(active)); }catch(_){} }
+
+  function showToast(msg, undoFn){
+    clearTimeout(toastTimer);
+    $("toast-msg").textContent = msg;
+    $("toast").hidden = false;
+    $("toast-undo").onclick = ()=>{ clearTimeout(toastTimer); $("toast").hidden=true; undoFn&&undoFn(); };
+    toastTimer = setTimeout(()=>{ $("toast").hidden=true; }, 5000);
+  }
+  function removeItemWithUndo(tabId, item){
+    pendingDelete.add(item.id);
+    renderWatchTab();
+    let committed=false;
+    const commit = async ()=>{ if(committed || !pendingDelete.has(item.id)) return; committed=true;
+      const r=await api({type:"removeItem",tabId,itemId:item.id});
+      if(r&&r.data) cfg=r.data;
+      pendingDelete.delete(item.id);
+    };
+    showToast("Removed “"+item.label+"”", ()=>{ pendingDelete.delete(item.id); renderWatchTab(); });
+    setTimeout(commit, 5000);
+  }
 
   function renderTabbar(){
     const bar = $("tabbar"); bar.innerHTML="";
@@ -308,22 +348,45 @@
   // lets us slide the new panel in from the correct side.
   function tabOrd(x){ if(!x) return -1; if(x.kind==="barnes") return cfg.tabs.length;
     const i=cfg.tabs.findIndex(t=>t.id===x.id); return i<0?0:i; }
-  function slideIn(el,dir){
-    if(!el || !dir || !el.animate) return;
-    if(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    el.animate([{transform:`translateX(${dir*26}px)`,opacity:.25},{transform:"translateX(0)",opacity:1}],
-      {duration:230,easing:"cubic-bezier(.2,.8,.2,1)"});
-  }
+  function reducedMotion(){ return !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches); }
 
+  // Full page-push: the outgoing panel (a fixed clone) slides fully off one
+  // side while the incoming panel slides in edge-to-edge from the other — so
+  // switching tabs reads like turning a page, not a nudge.
   function setActive(a){
-    const dir = (active && (active.kind!==a.kind || active.id!==a.id)) ? (tabOrd(a) > tabOrd(active) ? 1 : -1) : 0;
+    const prev = active;
+    const dir = (prev && (prev.kind!==a.kind || prev.id!==a.id)) ? (tabOrd(a) > tabOrd(prev) ? 1 : -1) : 0;
+    const oldEl = prev ? (prev.kind==="barnes" ? $("tab-barnes") : $("tab-watch")) : null;
+
+    let ghost=null, dist=0;
+    if(dir && oldEl && oldEl.animate && !reducedMotion()){
+      const rect = oldEl.getBoundingClientRect();
+      if(rect.height > 0){
+        dist = rect.width || window.innerWidth;
+        ghost = oldEl.cloneNode(true);
+        Object.assign(ghost.style,{position:"fixed",top:rect.top+"px",left:rect.left+"px",
+          width:rect.width+"px",height:rect.height+"px",margin:"0",zIndex:"40",pointerEvents:"none",overflow:"hidden"});
+        document.body.appendChild(ghost);
+      }
+    }
+
     active=a; saveActive();
     $("tab-watch").hidden = a.kind!=="watch";
     $("tab-barnes").hidden = a.kind!=="barnes";
     renderTabbar();
     if(a.kind==="watch") renderWatchTab();
     if(a.kind==="barnes") loadBarnes();
-    slideIn(a.kind==="barnes" ? $("tab-barnes") : $("tab-watch"), dir);
+
+    if(ghost){
+      const newEl = a.kind==="barnes" ? $("tab-barnes") : $("tab-watch");
+      const ease="cubic-bezier(.33,0,.2,1)", ms=340;
+      ghost.animate([{transform:"translateX(0)"},{transform:`translateX(${-dir*dist}px)`}],
+        {duration:ms,easing:ease}).onfinish=()=>ghost.remove();
+      if(newEl && newEl.animate){
+        newEl.animate([{transform:`translateX(${dir*dist}px)`},{transform:"translateX(0)"}],
+          {duration:ms,easing:ease});
+      }
+    }
   }
 
   function renderWatchTab(){
@@ -339,7 +402,8 @@
       <button class="smallbtn" id="w-refresh">↻ Refresh now</button>
       <button class="smallbtn" id="add-product">+ Add product</button>
       <button class="smallbtn danger" id="del-tab">Delete tab</button></div>
-      <div class="sub" style="margin:2px 0 16px">Last checked <b>${cfg.lastRun?fmt(cfg.lastRun):"—"}</b></div>
+      <div class="sub" style="margin:2px 0 13px">Last checked <b>${cfg.lastRun?fmt(cfg.lastRun):"—"}</b></div>
+      <div class="wbar"><button class="chiptoggle${filterInStock?' on':''}" id="instock-filter">In stock only</button></div>
       <div id="witems"></div>
       <footer>A green chip means that size is in stock. You'll get an email from “Stock Watcher” when a watched size comes back. Tap a product to open it.</footer>`;
     root.innerHTML = html;
@@ -360,11 +424,19 @@
       active={kind:"watch",id:(cfg.tabs[0]||{}).id||null}; saveActive();
       renderTabbar(); renderWatchTab();
     };
+    $("instock-filter").onclick = ()=>{ filterInStock=!filterInStock; try{localStorage.setItem("filterInStock",filterInStock?"1":"");}catch(_){} renderWatchTab(); };
+
     const box=$("witems");
+    const hasStock=(p)=>Object.values(p.sizes).some(v=>v==="in");
+    let items=tab.items.filter(p=>!pendingDelete.has(p.id));
+    items=items.slice().sort((a,b)=>(hasStock(b)?1:0)-(hasStock(a)?1:0));   // in-stock first
+    if(filterInStock) items=items.filter(hasStock);
     if(!tab.items.length){ box.innerHTML='<div class="empty">Nothing tracked here yet — press “+ Add product”.</div>'; return; }
-    for(const p of tab.items){
+    if(!items.length){ box.innerHTML='<div class="empty">'+(filterInStock?"Nothing in stock right now.":"Nothing to show.")+'</div>'; return; }
+    box.innerHTML="";
+    for(const p of items){
       const chips=Object.keys(p.sizes).map(s=>{const on=p.sizes[s]==="in";return `<span class="jchip ${on?"on":""}">${esc(s)}: ${on?"in":"out"}</span>`;}).join("");
-      const any=Object.values(p.sizes).some(v=>v==="in");
+      const any=hasStock(p);
       const rel=p.lastChanged?ago(p.lastChanged):"";
       const metaTxt=(any?"In stock":"Out")+((rel&&rel!=="just now")?" for "+rel:"");
       const row=document.createElement("div"); row.className="jrow"+(any?" has":"");
@@ -372,7 +444,7 @@
           ${p.img?`<img class="jthumb" src="${esc(p.img)}" alt="" loading="lazy" referrerpolicy="no-referrer">`:'<div class="jthumb"></div>'}
           <div class="jbody"><div class="jname">${esc(p.label)}</div><div class="jchips">${chips}</div><div class="jmeta${any?' live':''}">${metaTxt}</div>${p.error?'<div class="jerr">could not read this link</div>':''}</div>
         </a><button class="xitem" title="Remove">×</button>`;
-      row.querySelector(".xitem").onclick=async()=>{ const r=await api({type:"removeItem",tabId:tab.id,itemId:p.id}); if(r&&r.data) cfg=r.data; renderWatchTab(); };
+      row.querySelector(".xitem").onclick=()=>removeItemWithUndo(tab.id,p);
       box.appendChild(row);
     }
   }
@@ -416,21 +488,49 @@
   function addProductFlow(tabId){
     openModal("Add product");
     $("modal-body").innerHTML = `<input class="field" id="purl" placeholder="Paste a product link…">
-      <button class="smallbtn" id="findbtn">Find sizes</button>
+      <button class="smallbtn" id="findbtn">Find</button>
       <div id="findres"></div>`;
     $("purl").focus();
     $("purl").addEventListener("keydown", e=>{ if(e.key==="Enter"){ e.preventDefault(); $("findbtn").click(); } });
     $("findbtn").onclick = async ()=>{
       const url=$("purl").value.trim(); if(!url) return;
       const res=$("findres"); res.innerHTML='<div class="msg">Reading the page…</div>';
-      let data;
-      try{ data=await (await fetch("/.netlify/functions/watch-preview",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({url})})).json(); }
-      catch(e){ res.innerHTML='<div class="msg err">Could not reach that link.</div>'; return; }
-      if(!data.ok){ res.innerHTML='<div class="msg err">'+esc(data.error||"Could not read this link.")+'</div>'; return; }
+      let data, cw;
+      try{
+        [data, cw] = await Promise.all([
+          fetch("/.netlify/functions/watch-preview",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({url})}).then(r=>r.json()),
+          fetch("/.netlify/functions/watch-colorways",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({url})}).then(r=>r.json()).catch(()=>({ok:false}))
+        ]);
+      }catch(e){ res.innerHTML='<div class="msg err">Could not reach that link.</div>'; return; }
+      if(!data || !data.ok){ res.innerHTML='<div class="msg err">'+esc((data&&data.error)||"Could not read this link.")+'</div>'; return; }
+      const list = (cw&&cw.ok&&Array.isArray(cw.colorways)&&cw.colorways.length>=2) ? cw.colorways : null;
+      if(list){ colorStep(list, cw.base||"", url, data); }
+      else { sizeStep([{name:data.title||url, url, image:data.image}], url, data, data.title||url); }
+    };
+
+    function colorStep(list, base, pastedUrl, data){
+      $("findres").innerHTML = `<div style="font-weight:600;font-size:15px">${esc(base||data.title||"")}</div>
+        <div class="msg">Comes in ${list.length} colors — pick which to track:</div>
+        <div class="vlist" id="cwlist"></div>
+        <button class="smallbtn" id="cwnext">Next: pick sizes →</button>
+        <div class="msg" id="cwmsg"></div>`;
+      const box=$("cwlist");
+      list.forEach((c,i)=>{ const r=document.createElement("label"); r.className="vrow";
+        r.innerHTML=`<input type="checkbox" value="${i}" ${c.url===pastedUrl?"checked":""}>${c.image?`<img class="cwthumb" src="${esc(c.image)}" referrerpolicy="no-referrer">`:''}<span>${esc(c.name)}</span>`;
+        box.appendChild(r); });
+      $("cwnext").onclick=()=>{
+        const picked=[...box.querySelectorAll("input:checked")].map(c=>list[+c.value]);
+        if(!picked.length){ $("cwmsg").textContent="Pick at least one color."; return; }
+        sizeStep(picked, pastedUrl, data, base);
+      };
+    }
+
+    function sizeStep(picked, pastedUrl, data, base){
       const vs=data.variants||[];
-      res.innerHTML = `${data.image?`<img class="previmg" src="${esc(data.image)}" referrerpolicy="no-referrer">`:''}
-        <div style="font-weight:600;font-size:15px">${esc(data.title||url)}</div>
-        <div class="msg">Tick the sizes to watch (${vs.length} found):</div>
+      const many=picked.length>1;
+      $("findres").innerHTML = `${data.image?`<img class="previmg" src="${esc(data.image)}" referrerpolicy="no-referrer">`:''}
+        <div style="font-weight:600;font-size:15px">${esc(base||data.title||pastedUrl)}</div>
+        <div class="msg">${many?picked.length+" colors · ":""}Tick the sizes to watch (${vs.length} found):${many?' <span style="color:var(--faint)">— applied to every color</span>':''}</div>
         <input class="field" id="vfilter" placeholder="filter sizes…">
         <div class="vlist" id="vlist"></div>
         <button class="smallbtn" id="trackbtn">Track selected</button>
@@ -443,16 +543,19 @@
       $("trackbtn").onclick = async ()=>{
         const sizes=[...vlist.querySelectorAll("input:checked")].map(c=>c.value);
         if(!sizes.length){ $("addmsg").textContent="Pick at least one size."; return; }
-        $("trackbtn").disabled=true;
-        // seed availability from the preview so the new row shows real in/out at once
-        const byName={}; vs.forEach(v=>{ byName[v.name]=v.available?"in":"out"; });
-        const avail={}; sizes.forEach(s=>{ avail[s]=byName[s]||"—"; });
-        const r=await api({type:"addItem",tabId,url,label:data.title,img:data.image,sizes,avail});
+        $("trackbtn").disabled=true; $("addmsg").textContent="Adding…";
+        const byName={}; vs.forEach(v=>{ byName[v.name]=v.available?"in":"out"; });  // seed the pasted color's stock
+        for(const c of picked){
+          const isPasted = c.url===pastedUrl;
+          const avail={}; sizes.forEach(s=>{ avail[s]= isPasted ? (byName[s]||"—") : "—"; });
+          const label = (base && c.name && !String(c.name).toLowerCase().startsWith(String(base).toLowerCase())) ? base+" — "+c.name : (c.name||data.title||pastedUrl);
+          const r=await api({type:"addItem",tabId,url:c.url,label,img:c.image||data.image,sizes,avail});
+          if(r&&r.data) cfg=r.data;
+        }
         closeModal();
-        if(r&&r.data) cfg=r.data;
         renderTabbar(); renderWatchTab();
       };
-    };
+    }
   }
 
   async function loadWatch(){
@@ -515,6 +618,16 @@
     if(Math.abs(dx)<55 || Math.abs(dx)<Math.abs(dy)*1.8) return;
     switchBy(dx<0?1:-1);
   }, {passive:true});
+
+  // arrow keys switch tabs (ignored while typing or with a dialog open)
+  document.addEventListener("keydown", e=>{
+    if(e.key!=="ArrowLeft" && e.key!=="ArrowRight") return;
+    if(e.metaKey||e.ctrlKey||e.altKey) return;
+    if(!$("modal").hidden) return;
+    const t=e.target, tag=t&&t.tagName;
+    if(tag==="INPUT"||tag==="TEXTAREA"||tag==="SELECT"||(t&&t.isContentEditable)) return;
+    switchBy(e.key==="ArrowRight"?1:-1);
+  });
 
   // installable app (home-screen icon + offline shell)
   if("serviceWorker" in navigator){ window.addEventListener("load", ()=>navigator.serviceWorker.register("/sw.js").catch(()=>{})); }
